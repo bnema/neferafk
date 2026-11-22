@@ -2,10 +2,10 @@ bnema.dev/go-wayland-bindings v0.2.0 h1:I5NueVR/VD4N8r4k8sLu4ANNACFbs2eHwnM8JKCa
 bnema.dev/go-wayland-bindings v0.2.0/go.mod h1:asOWLoQgFHSorzsUrjZi20EA7FYnBOiquTNoOy98x3E=
 bnema.dev/kvconf v0.2.0 h1:EtDq3aq3fmb89bZYf64kr4dM/gzHzB851diFzhR3Am0=
 bnema.dev/kvconf v0.2.0/go.mod h1:t0zTTL01/CDF++mlS1IErZhy0OF3+HwhGvJvspoiNHY=
-bnema.dev/neferclient v0.5.2 h1:e7t6DzRmGB0JQ6jpimkUoGp26tbhC/+BrmkTkEKL8e0=
-bnema.dev/neferclient v0.5.2/go.mod h1:zaKQfLMA82oiONqvsVybStdVD6ETmyMhyUx6UnjCEh0=
-bnema.dev/nefergui v0.8.0 h1:GddhJsfkVxmsx96sMgpL7RlJd2Ck9l/0FVDqcXnInVU=
-bnema.dev/nefergui v0.8.0/go.mod h1:uqs9Yaw+3mxfUyZflSiSjsuNySjIxAIWlWKk6rn8OXo=
+bnema.dev/neferclient v0.6.0 h1:gr6HmMVQwxKYloQfMI3Ph4BvBeIZ9bpGarPRY9ixqb8=
+bnema.dev/neferclient v0.6.0/go.mod h1:MtrScSydB0QseAW1f5zbbJtGPV0BRNs5HU0YzEW2XRo=
+bnema.dev/nefergui v0.11.0 h1:Mr/XoB74WlMtkHOv3A/f337CNDuHoZmm/A0m/OmYM0w=
+bnema.dev/nefergui v0.11.0/go.mod h1:5zhnxokQhxbCXagwB2n6KJzsN/AMbHTJVIJMIsZHca8=
 bnema.dev/purego v0.13.0-bnema.4 h1:ZWmKISmlcJfN2xpYHbPBqCfesNNtRctIBCT6SfWQtkk=
 bnema.dev/purego v0.13.0-bnema.4/go.mod h1:isZX4JISlvO21uwYXw3coKTo8RhwMpLpdro6jLIp++s=
 bnema.dev/purego-pam v0.2.0 h1:M2p+GPgSIryxQBTGv/mVUX1A67ciYTOQQgeLC76VFkc=
