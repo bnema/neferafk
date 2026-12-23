@@ -1,4 +1,4 @@
-.PHONY: build test vet race mocks mocks-check fakes-check check pkg install
+.PHONY: build test vet race mocks mocks-check fakes-check check e2e pkg install
 
 build:
 	CGO_ENABLED=0 go build ./...
@@ -18,6 +18,14 @@ fakes-check:
 	[ $$rc -eq 1 ] || { [ $$rc -eq 0 ] && printf '%s\n' 'handwritten test double: generate with Mockery v3' >&2; exit 1; }
 check: build vet test fakes-check
 	CGO_ENABLED=0 staticcheck ./...
+
+# Lock and fade loops against a NeferWL session of their own; never the running
+# one. Needs neferwl and a GPU render node.
+NEFERAFK_HEADLESS ?= $(shell command -v neferwl 2>/dev/null)
+
+e2e:
+	@test -n "$(NEFERAFK_HEADLESS)" || { echo 'e2e: neferwl not found: set NEFERAFK_HEADLESS' >&2; exit 1; }
+	NEFERAFK_HEADLESS="$(NEFERAFK_HEADLESS)" CGO_ENABLED=0 go test -count=1 -v -run Headless ./internal/adapters/visual/
 
 # Arch package of the committed HEAD (packaging/arch/PKGBUILD). Go modules
 # come from the module proxy in prepare(); the build itself runs offline.

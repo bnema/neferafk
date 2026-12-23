@@ -2,171 +2,382 @@ package visual
 
 import (
 	"context"
-	"io"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"bnema.dev/libnefer/gui"
-	"bnema.dev/neferafk/internal/ports"
 	"github.com/stretchr/testify/require"
 )
 
 // The headless tests run the real lock and fade loops against a NeferWL
-// compositor started with two virtual outputs in an isolated runtime
-// directory. They are skipped unless NEFERAFK_HEADLESS names its binary, and
-// they only ever connect to that compositor: WAYLAND_DISPLAY is set to its
-// absolute socket path. Never point them at a real session.
+// session of their own, with two virtual outputs and a private runtime
+// directory. They are skipped unless NEFERAFK_HEADLESS names the neferwl
+// binary (`make e2e`), and they only ever connect to that session:
+// WAYLAND_DISPLAY is its absolute socket path and every command passes -s.
+// Never point them at a real session.
+//
+// NeferWL refuses input while locked, so nothing types here: secret entry and
+// submission are covered by the unit tests of locker.Key.
 
 var headlessEnvDrop = []string{"DISPLAY=", "WAYLAND_DISPLAY=", "WAYLAND_SOCKET=", "NOTIFY_SOCKET=", "DBUS_SESSION_BUS_ADDRESS=",
 	"XDG_RUNTIME_DIR=", "XDG_CONFIG_HOME=", "XDG_DATA_HOME=", "XDG_STATE_HOME=", "XDG_SESSION_", "XDG_VTNR=", "XDG_SEAT=",
 	"XDG_CURRENT_DESKTOP=", "NIRI_SOCKET=", "SWAYSOCK=", "HYPRLAND_INSTANCE_SIGNATURE=", "NEFERWL_"}
 
-// startHeadless runs NeferWL, points WAYLAND_DISPLAY at it for this test and
-// returns its input script writer.
-func startHeadless(t *testing.T) io.Writer {
-	t.Helper()
-	bin := os.Getenv("NEFERAFK_HEADLESS")
-	if bin == "" {
-		t.Skip("set NEFERAFK_HEADLESS to a NeferWL binary")
-	}
-	bin, err := filepath.Abs(bin)
-	require.NoError(t, err)
-	root := t.TempDir()
-	env := []string{}
-	for _, e := range os.Environ() {
-		keep := true
-		for _, p := range headlessEnvDrop {
-			keep = keep && !strings.HasPrefix(e, p)
-		}
-		if keep {
-			env = append(env, e)
-		}
-	}
-	run := filepath.Join(root, "run")
-	for _, name := range []string{"run", "config", "data", "state"} {
-		require.NoError(t, os.Mkdir(filepath.Join(root, name), 0o700))
-		env = append(env, "XDG_"+map[string]string{"run": "RUNTIME_DIR", "config": "CONFIG_HOME", "data": "DATA_HOME", "state": "STATE_HOME"}[name]+"="+filepath.Join(root, name))
-	}
-	logf, err := os.Create(filepath.Join(root, "neferwl.log"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = logf.Close() })
-	cmd := exec.Command(bin, "--backend=headless", "--no-terminal", "--no-xwayland", "--size", "640x480,320x240",
-		"--timeout", "60s", "--input", "-")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Env, cmd.Stdout, cmd.Stderr = env, logf, logf
-	stdin, err := cmd.StdinPipe()
-	require.NoError(t, err)
-	require.NoError(t, cmd.Start())
-	exited := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(exited) }()
-	t.Cleanup(func() {
-		_ = stdin.Close()
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		<-exited
-	})
-	for deadline := time.Now().Add(15 * time.Second); ; {
-		paths, _ := filepath.Glob(filepath.Join(run, "wayland-*"))
-		for _, p := range paths {
-			if info, err := os.Stat(p); err == nil && info.Mode()&os.ModeSocket != 0 {
-				require.True(t, filepath.IsAbs(p))
-				t.Setenv("WAYLAND_DISPLAY", p) // absolute: XDG_RUNTIME_DIR is not used
-				return stdin
-			}
-		}
-		select {
-		case <-exited:
-			b, _ := os.ReadFile(logf.Name())
-			t.Fatalf("neferwl exited before serving:\n%s", b)
-		case <-time.After(5 * time.Millisecond):
-		}
-		if time.Now().After(deadline) {
-			b, _ := os.ReadFile(logf.Name())
-			t.Fatalf("headless socket timeout:\n%s", b)
-		}
-	}
+const headlessTimeout = 20 * time.Second
+
+type headless struct {
+	bin, id string
+	env     []string
 }
 
-// TestHeadlessLockSubmitsTypedSecretAndUnlocksOnRequest covers both outputs,
-// waits for locked and types into the lock. Escape and Ctrl+Shift+U clear the
-// field, a secret too long for an authentication frame is never submitted,
-// Enter submits exactly the typed bytes, and only the Unlock request ends the
-// lock.
-func TestHeadlessLockSubmitsTypedSecretAndUnlocksOnRequest(t *testing.T) {
-	input := startHeadless(t)
-	locked := make(chan struct{}, 1)
-	submits := make(chan []byte, 4)
-	outputErrs := make(chan string, 4)
-	unlock := make(chan struct{}, 1)
-	status := make(chan lockStatus, 1)
+// run runs one neferwl command of this session's environment.
+func (h *headless) run(args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), headlessTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, h.bin, args...)
+	cmd.Env = h.env
+	return cmd.Output()
+}
+
+type controlReply struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error"`
+	Shots []struct {
+		Path string `json:"path"`
+	} `json:"shots"`
+}
+
+// control runs a control command against this session and returns its reply,
+// whether the compositor accepted it or not.
+func (h *headless) control(t *testing.T, args ...string) controlReply {
+	t.Helper()
+	out, runErr := h.run(append([]string{"-s", h.id}, args...)...)
+	var r controlReply
+	require.NoError(t, json.Unmarshal(out, &r), "neferwl %v: %v: %s", args, runErr, out)
+	return r
+}
+
+// requireUnlocked and requireLocked ask the compositor, not the locker.
+func (h *headless) requireUnlocked(t *testing.T) {
+	t.Helper()
+	r := h.control(t, "do", "none")
+	require.True(t, r.OK, "session is not usable: %q", r.Error)
+}
+
+func (h *headless) requireLocked(t *testing.T) {
+	t.Helper()
+	r := h.control(t, "do", "none")
+	require.False(t, r.OK)
+	require.Equal(t, "locked", r.Error)
+}
+
+// startHeadless creates a session, points WAYLAND_DISPLAY at it for this test
+// and removes it when the test ends.
+func startHeadless(t *testing.T) *headless {
+	t.Helper()
+	name := os.Getenv("NEFERAFK_HEADLESS")
+	if name == "" {
+		t.Skip("set NEFERAFK_HEADLESS to a NeferWL binary, or run make e2e")
+	}
+	bin, err := exec.LookPath(name)
+	require.NoError(t, err, "NEFERAFK_HEADLESS")
+	bin, err = filepath.Abs(bin)
+	require.NoError(t, err)
+	// Not t.TempDir: its long path would not fit in a unix socket address.
+	root, err := os.MkdirTemp("", "afk-")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(root)) })
+
+	h := &headless{bin: bin, id: fmt.Sprintf("afk-%d-%x", os.Getpid(), time.Now().UnixNano()&0xffffff)}
+next:
+	for _, e := range os.Environ() {
+		for _, p := range headlessEnvDrop {
+			if strings.HasPrefix(e, p) {
+				continue next
+			}
+		}
+		h.env = append(h.env, e)
+	}
+	for dir, variable := range map[string]string{"run": "XDG_RUNTIME_DIR", "config": "XDG_CONFIG_HOME", "data": "XDG_DATA_HOME", "state": "XDG_STATE_HOME"} {
+		require.NoError(t, os.Mkdir(filepath.Join(root, dir), 0o700))
+		h.env = append(h.env, variable+"="+filepath.Join(root, dir))
+	}
+	config := filepath.Join(root, "neferwl.conf")
+	require.NoError(t, os.WriteFile(config, []byte("animations = off\n"), 0o600))
+
+	// Registered before the session exists: a partial start is removed too.
+	created := false
+	t.Cleanup(func() {
+		if out, err := h.run("session", "rm", h.id); err != nil && created {
+			t.Errorf("remove session %s: %v: %s", h.id, err, out)
+		}
+	})
+	out, err := h.run("session", "new", "--id", h.id, "--size", "640x480,320x240", "--ttl", "2m", "--config", config,
+		"--", "--no-terminal", "--no-xwayland")
+	require.NoError(t, err, "session new: %s", exitOutput(err))
+	created = true
+	var ready struct {
+		ID      string `json:"id"`
+		Wayland string `json:"wayland"`
+	}
+	require.NoError(t, json.Unmarshal(out, &ready), "readiness: %s", out)
+	require.Equal(t, h.id, ready.ID)
+	require.NotEmpty(t, ready.Wayland, "session without a Wayland display: %s", out)
+	socket := filepath.Join(root, "run", filepath.Base(ready.Wayland))
+	info, err := os.Stat(socket)
+	require.NoError(t, err, "session display is not in its own runtime directory")
+	require.NotZero(t, info.Mode()&os.ModeSocket)
+	t.Setenv("WAYLAND_DISPLAY", socket) // absolute: XDG_RUNTIME_DIR is not used
+	t.Setenv("WAYLAND_SOCKET", "")
+	h.requireUnlocked(t)
+	return h
+}
+
+func exitOutput(err error) string {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return string(exit.Stderr)
+	}
+	return ""
+}
+
+// headlessLock is one running guiLocker.
+type headlessLock struct {
+	locked   chan struct{}
+	drawn    chan [2]int // logical size of each output, on its first frame
+	problems chan string
+	unlock   chan struct{}
+	done     chan error
+	cancel   context.CancelFunc
+}
+
+func runHeadlessLock(t *testing.T) *headlessLock {
+	t.Helper()
+	l := &headlessLock{
+		locked: make(chan struct{}, 1), drawn: make(chan [2]int, 8), problems: make(chan string, 8),
+		unlock: make(chan struct{}, 1), done: make(chan error, 1),
+	}
+	problem := func(s string) {
+		select {
+		case l.problems <- s:
+		default:
+		}
+	}
+	seen := map[[2]int]bool{} // owner goroutine only
 	cfg := lockConfig{
-		View:          func(f *gui.Frame, st lockState) { lockView(f, st, promptPassword, time.Now()) },
-		OnLocked:      func() { locked <- struct{}{} },
-		OnSubmit:      func(secret []byte) { submits <- append([]byte(nil), secret...) },
-		OnOutputError: func(output string, _ error) { outputErrs <- output },
-		OnError:       func(err error) { outputErrs <- err.Error() },
-		Unlock:        unlock,
-		Status:        status,
+		View: func(f *gui.Frame, st lockState) {
+			w, h := f.Size()
+			if size := [2]int{int(w), int(h)}; !seen[size] {
+				seen[size] = true
+				l.drawn <- size
+			}
+			lockView(f, st, promptPassword, time.Now())
+		},
+		OnLocked:      func() { l.locked <- struct{}{} },
+		OnSubmit:      func([]byte) { problem("a secret was submitted") },
+		OnOutputError: func(output string, err error) { problem(output + ": " + err.Error()) },
+		OnError:       func(err error) { problem(err.Error()) },
+		Unlock:        l.unlock,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	done := make(chan error, 1)
-	go func() { done <- guiLocker{}.RunLock(ctx, cfg) }()
-	// Runs before the compositor is killed (cleanups run in reverse order), so
+	l.cancel = cancel
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		l.done <- guiLocker{}.RunLock(ctx, cfg)
+	}()
+	// Runs before the session is removed (cleanups run in reverse order), so
 	// the lock goroutine has returned before the test ends, even on failure.
 	t.Cleanup(func() {
 		cancel()
 		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
+		case <-ended:
+		case <-time.After(headlessTimeout):
+			t.Error("lock did not return")
 		}
 	})
+	return l
+}
 
-	recv(t, locked)
-	long := strings.Repeat("x", ports.AuthMaxSecret+1)
-	_, err := io.WriteString(input, "sleep 200ms\ntype zz\nkey Escape\ntype yy\nkey Ctrl+Shift+u\n"+
-		"key Return\n"+ // empty after the clears: nothing to submit
-		"type "+long+"\nkey Return\n"+ // too long: refused
-		"type abc\nsleep 100ms\nkey BackSpace\ntype d\nsleep 100ms\nkey Return\n")
-	require.NoError(t, err)
-	require.Equal(t, []byte("abd"), recv(t, submits), "the first submission is the last secret")
-	status <- lockFailed // a status change only redraws
-	select {
-	case err := <-done:
-		t.Fatalf("lock ended without an unlock request: %v", err)
-	case <-time.After(300 * time.Millisecond):
+// waitDrawn waits for a lock frame on outputs of all these sizes.
+func (l *headlessLock) waitDrawn(t *testing.T, sizes ...[2]int) {
+	t.Helper()
+	want := map[[2]int]bool{}
+	for _, s := range sizes {
+		want[s] = true
 	}
-	unlock <- struct{}{}
-	require.NoError(t, recv(t, done))
-	require.Empty(t, submits)
-	require.Empty(t, outputErrs)
+	deadline := time.After(headlessTimeout)
+	for len(want) > 0 {
+		select {
+		case s := <-l.drawn:
+			delete(want, s)
+		case p := <-l.problems:
+			t.Fatalf("lock problem: %s", p)
+		case err := <-l.done:
+			t.Fatalf("lock ended: %v", err)
+		case <-deadline:
+			t.Fatalf("no lock frame on %v", want)
+		}
+	}
+}
+
+func (l *headlessLock) requireRunning(t *testing.T) {
+	t.Helper()
+	select {
+	case err := <-l.done:
+		t.Fatalf("lock ended: %v", err)
+	default:
+	}
+	require.Empty(t, l.problems)
+}
+
+// recvHeadless is recv with the longer deadline of a real compositor.
+func recvHeadless[T any](t *testing.T, c <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-c:
+		return v
+	case <-time.After(headlessTimeout):
+		t.Fatal("timed out")
+		panic("unreachable")
+	}
+}
+
+var headlessOutputs = [][2]int{{640, 480}, {320, 240}}
+
+// TestHeadlessLockConfirmsAndUnlocksOnRequest covers both outputs, is
+// confirmed by the compositor and ends only on the Unlock request.
+func TestHeadlessLockConfirmsAndUnlocksOnRequest(t *testing.T) {
+	h := startHeadless(t)
+	l := runHeadlessLock(t)
+	recvHeadless(t, l.locked)
+	l.waitDrawn(t, headlessOutputs...)
+	h.requireLocked(t)
+	l.requireRunning(t)
+
+	l.unlock <- struct{}{}
+
+	require.NoError(t, recvHeadless(t, l.done))
+	h.requireUnlocked(t)
+	require.Empty(t, l.problems)
+}
+
+// TestHeadlessFailedLockStaysLocked ends a locker without an unlock: the
+// session stays locked until a second locker takes over and unlocks.
+func TestHeadlessFailedLockStaysLocked(t *testing.T) {
+	h := startHeadless(t)
+	first := runHeadlessLock(t)
+	recvHeadless(t, first.locked)
+
+	first.cancel()
+
+	require.ErrorIs(t, recvHeadless(t, first.done), context.Canceled)
+	h.requireLocked(t)
+
+	// The compositor may not have seen the first client leave yet: it then
+	// refuses the lock, and the next attempt is the daemon's retry.
+	var second *headlessLock
+	for deadline := time.Now().Add(headlessTimeout); second == nil; {
+		require.True(t, time.Now().Before(deadline), "no second locker was accepted")
+		l := runHeadlessLock(t)
+		select {
+		case <-l.locked:
+			second = l
+		case err := <-l.done:
+			require.ErrorIs(t, err, errLockFinished)
+			h.requireLocked(t)
+		case <-time.After(headlessTimeout):
+			t.Fatal("second locker neither confirmed nor refused")
+		}
+	}
+	h.requireLocked(t)
+
+	second.unlock <- struct{}{}
+
+	require.NoError(t, recvHeadless(t, second.done))
+	h.requireUnlocked(t)
+}
+
+// TestHeadlessLockCoversAnAddedOutput plugs an output in under the lock.
+func TestHeadlessLockCoversAnAddedOutput(t *testing.T) {
+	h := startHeadless(t)
+	l := runHeadlessLock(t)
+	recvHeadless(t, l.locked)
+	l.waitDrawn(t, headlessOutputs...)
+
+	r := h.control(t, "output", "add", "400x300", "--name", "side")
+
+	require.True(t, r.OK, "output add: %q", r.Error)
+	l.waitDrawn(t, [2]int{400, 300})
+	h.requireLocked(t)
+	l.requireRunning(t)
+
+	l.unlock <- struct{}{}
+	require.NoError(t, recvHeadless(t, l.done))
+	h.requireUnlocked(t)
+}
+
+// black reports whether every output shows nothing but black.
+func (h *headless) black(t *testing.T) bool {
+	t.Helper()
+	r := h.control(t, "shot")
+	require.True(t, r.OK, "shot: %q", r.Error)
+	require.Len(t, r.Shots, len(headlessOutputs))
+	for _, shot := range r.Shots {
+		f, err := os.Open(shot.Path)
+		require.NoError(t, err)
+		img, err := png.Decode(f)
+		require.NoError(t, errors.Join(err, f.Close()))
+		b := img.Bounds()
+		if cr, cg, cb, _ := img.At(b.Dx()/2, b.Dy()/2).RGBA(); cr|cg|cb != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // TestHeadlessFadeEndsAfterReveal fades every output to black, then back,
 // and checks that the run ends by itself once the reveal completed.
 func TestHeadlessFadeEndsAfterReveal(t *testing.T) {
-	startHeadless(t)
+	h := startHeadless(t)
+	require.False(t, h.black(t), "the session is black before the fade")
 	m := newFadeModel()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	done := make(chan error, 1)
-	go func() { done <- guiFader{log: testLog()}.RunFade(ctx, m) }()
-	t.Cleanup(func() { // before the compositor is killed, even on failure
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		done <- guiFader{log: testLog()}.RunFade(ctx, m)
+	}()
+	t.Cleanup(func() { // before the session is removed, even on failure
 		cancel()
 		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
+		case <-ended:
+		case <-time.After(headlessTimeout):
+			t.Error("fade did not return")
 		}
 	})
+
 	m.send(fadeCmd{black: true, dur: 100 * time.Millisecond})
-	time.Sleep(300 * time.Millisecond)
+
+	// Each shot waits for a presented frame.
+	for deadline := time.Now().Add(headlessTimeout); !h.black(t); {
+		require.True(t, time.Now().Before(deadline), "the outputs never turned black")
+	}
 	select {
 	case err := <-done:
 		t.Fatalf("fade ended while black: %v", err)
 	default:
 	}
 	m.send(fadeCmd{black: false, dur: 100 * time.Millisecond})
-	require.NoError(t, recv(t, done))
+	require.NoError(t, recvHeadless(t, done))
+	require.False(t, h.black(t))
 }

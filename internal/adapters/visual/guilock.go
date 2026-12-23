@@ -107,7 +107,8 @@ func (guiLocker) RunLock(ctx context.Context, cfg lockConfig) (err error) {
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
-	l := &locker{cfg: cfg, secret: wayland.NewSecretBuffer(lockSecretMax), initial: map[uint32]bool{}}
+	typed := wayland.NewSecretBuffer(lockSecretMax)
+	l := &locker{cfg: cfg, secret: typed, initial: map[uint32]bool{}}
 	l.screens = newScreens(conn)
 	l.screens.onSetup = l.setupPolicy
 	l.screens.onError = l.errorPolicy
@@ -122,9 +123,11 @@ func (guiLocker) RunLock(ctx context.Context, cfg lockConfig) (err error) {
 	}()
 	// Lock at once, even with no output yet: outputs that appear later are
 	// covered by OutputAdded, and the session is locked meanwhile.
-	if l.lock, err = conn.Lock(); err != nil {
+	lock, err := conn.Lock()
+	if err != nil {
 		return fmt.Errorf("lock: %w", err)
 	}
+	l.lock = lock
 	outputs := conn.Outputs()
 	// A stable order keeps the first reported setup failure deterministic.
 	slices.SortFunc(outputs, func(a, b wayland.Output) int { return cmp.Compare(a.Global, b.Global) })
@@ -135,7 +138,7 @@ func (guiLocker) RunLock(ctx context.Context, cfg lockConfig) (err error) {
 		l.initial[o.Global] = true
 	}
 	l.seat = conn.Seat()
-	l.seat.SetSecret(l.secret)
+	l.seat.SetSecret(typed)
 	defer l.seat.SetSecret(nil)
 	var retry <-chan time.Time
 	for {
@@ -157,13 +160,29 @@ func (guiLocker) RunLock(ctx context.Context, cfg lockConfig) (err error) {
 	}
 }
 
+// sessionLock is the part of *wayland.Lock the locker drives.
+type sessionLock interface {
+	Locked() bool
+	NewSurface(output uint32) (*wayland.Surface, error)
+	Unlock() error
+	Close() error
+}
+
+// secretBuffer is what the locker does with the typed secret; the seat fills
+// the *wayland.SecretBuffer behind it.
+type secretBuffer interface {
+	Len() int
+	Bytes() []byte
+	Wipe()
+}
+
 type locker struct {
 	*screens
 
 	cfg       lockConfig
-	lock      *wayland.Lock
+	lock      sessionLock
 	seat      *wayland.Seat
-	secret    *wayland.SecretBuffer
+	secret    secretBuffer
 	bound     bool            // Output is covered: only it shows the lock content
 	initial   map[uint32]bool // outputs present at acquisition: their failures abort
 	status    lockStatus

@@ -43,3 +43,5 @@ packages:
       workerProcess:
       lockRunner:
       fadeRunner:
+      sessionLock:
+      secretBuffer:

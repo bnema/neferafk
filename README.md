@@ -100,10 +100,11 @@ make race         # race tests (CGO_ENABLED=1)
 make mocks-check  # Mockery v3 mocks are up to date
 ```
 
-The lock and fade loops also have headless tests against a nested NeferWL compositor (two virtual outputs, a GPU render node needed). They never touch the running session:
+The lock and fade loops also have headless tests against a NeferWL session of their own (two virtual outputs, a GPU render node needed). They never touch the running session, and they do not type: NeferWL refuses input while locked.
 
 ```sh
-NEFERAFK_HEADLESS=/usr/sbin/neferwl go test -run Headless ./internal/adapters/visual/
+make e2e                                        # neferwl from PATH
+make e2e NEFERAFK_HEADLESS=/path/to/neferwl
 ```
 
 ## License
