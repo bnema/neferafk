@@ -1,8 +1,8 @@
 package core
 
 import (
-	"fmt"
 	"bnema.dev/neferafk/internal/ports"
+	"fmt"
 	"slices"
 	"testing"
 	"time"

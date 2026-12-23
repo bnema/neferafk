@@ -31,7 +31,7 @@ type Config struct {
 	LockPowerActions bool `kv:"lock.power-actions"`
 }
 
-// MaxOutputName bounds LockOutput: neferclient truncates longer wl_output
+// MaxOutputName bounds LockOutput: wayland truncates longer wl_output
 // names, which could never match.
 const MaxOutputName = 64
 

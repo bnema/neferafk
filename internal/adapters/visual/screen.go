@@ -3,41 +3,40 @@ package visual
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
-	"bnema.dev/neferclient"
-	"bnema.dev/nefergui"
+	"bnema.dev/libnefer/gui"
+	"bnema.dev/libnefer/wayland"
 )
 
-// screen is one Wayland surface and the NeferGUI renderer that draws it. It
+// screen is one Wayland surface and the gui renderer that draws it. It
 // copies plain fields between the two libraries, which never import each
 // other. Everything runs on the owner goroutine that calls Conn.Dispatch.
 type screen struct {
-	conn        *neferclient.Conn
-	surf        *neferclient.Surface
+	conn        *wayland.Conn
+	surf        *wayland.Surface
 	output      uint32 // wl_output registry name
 	name        string // connector name, for error reports
 	transparent bool   // ARGB buffers, presented as non-opaque
-	view        func(*nefergui.Frame)
+	view        func(*gui.Frame)
 
-	r      *nefergui.Renderer
-	fb     *neferclient.Feedback // feedback r was built from
-	out    nefergui.Output
-	damage []neferclient.Rect
+	r      *gui.Renderer
+	fb     *wayland.Feedback // feedback r was built from
+	out    gui.Output
+	damage []wayland.Rect
 	live   map[uint64]int // buffer → release eventfd still watched
 
 	configured, canPresent, haveAcquire bool
 	built                               bool // a renderer was built once: later setups are rebuilds
 }
 
-func newScreen(conn *neferclient.Conn, surf *neferclient.Surface, o neferclient.Output, transparent bool) *screen {
+func newScreen(conn *wayland.Conn, surf *wayland.Surface, o wayland.Output, transparent bool) *screen {
 	return &screen{conn: conn, surf: surf, output: o.Global, name: o.Name, transparent: transparent, live: map[uint64]int{}}
 }
 
 // renderView adapts the per-screen view to Renderer.Render without a
 // per-frame closure.
-func renderView(f *nefergui.Frame, s *screen) { s.view(f) }
+func renderView(f *gui.Frame, s *screen) { s.view(f) }
 
 // configure applies Handler.Configure. Only the first one lifts the
 // frame-callback gate; later ones must wait for Handler.Frame.
@@ -61,11 +60,11 @@ func (s *screen) setup() error {
 	if err := s.dropRenderer(); err != nil {
 		return err
 	}
-	cfg := nefergui.RendererConfig{MainDevice: fb.MainDevice, Formats: make([]nefergui.Format, len(fb.Formats)), Transparent: s.transparent}
+	cfg := gui.RendererConfig{MainDevice: fb.MainDevice, Formats: make([]gui.Format, len(fb.Formats)), Transparent: s.transparent}
 	for i, f := range fb.Formats {
-		cfg.Formats[i] = nefergui.Format{FourCC: f.FourCC, Modifier: f.Modifier}
+		cfg.Formats[i] = gui.Format{FourCC: f.FourCC, Modifier: f.Modifier}
 	}
-	r, err := nefergui.NewRenderer(cfg)
+	r, err := gui.NewRenderer(cfg)
 	if err != nil {
 		return fmt.Errorf("renderer: %w", err)
 	}
@@ -128,9 +127,9 @@ func (s *screen) present() error {
 		}
 	}
 	if out.NewBuffer {
-		buf := neferclient.Buffer{Width: out.Width, Height: out.Height, FourCC: out.FourCC, Modifier: out.Modifier, PlaneCount: out.PlaneCount}
+		buf := wayland.Buffer{Width: out.Width, Height: out.Height, FourCC: out.FourCC, Modifier: out.Modifier, PlaneCount: out.PlaneCount}
 		for i, p := range out.Planes {
-			buf.Planes[i] = neferclient.Plane{FD: p.FD, Offset: p.Offset, Stride: p.Stride}
+			buf.Planes[i] = wayland.Plane{FD: p.FD, Offset: p.Offset, Stride: p.Stride}
 		}
 		if err := s.surf.ImportBuffer(out.Buffer, &buf); err != nil {
 			return fmt.Errorf("import buffer: %w", err)
@@ -155,9 +154,9 @@ func (s *screen) present() error {
 	}
 	s.damage = s.damage[:0]
 	for _, d := range out.Damage {
-		s.damage = append(s.damage, neferclient.Rect{X: d.X, Y: d.Y, Width: d.Width, Height: d.Height})
+		s.damage = append(s.damage, wayland.Rect{X: d.X, Y: d.Y, Width: d.Width, Height: d.Height})
 	}
-	if err := s.surf.Present(&neferclient.Present{
+	if err := s.surf.Present(&wayland.Present{
 		Buffer: out.Buffer, AcquireTimeline: out.Acquire.ID, ReleaseTimeline: out.Release.ID,
 		AcquirePoint: out.AcquirePoint, ReleasePoint: out.ReleasePoint, Damage: s.damage,
 		Opaque: !s.transparent,
@@ -219,10 +218,10 @@ func (s *screen) closeAfterConn() error {
 // methods they share. Failures from handler methods are kept in err; the
 // owner loop returns it after Dispatch.
 type screens struct {
-	neferclient.NopHandler
+	wayland.NopHandler
 
-	conn *neferclient.Conn
-	byID map[neferclient.SurfaceID]*screen
+	conn *wayland.Conn
+	byID map[wayland.SurfaceID]*screen
 	err  error
 	// onSetup reports a screen whose renderer could not be built (rebuild:
 	// after a feedback change); it returns the error that ends the run, or
@@ -236,8 +235,8 @@ type screens struct {
 	onForget func()
 }
 
-func newScreens(conn *neferclient.Conn) *screens {
-	ss := &screens{conn: conn, byID: map[neferclient.SurfaceID]*screen{}}
+func newScreens(conn *wayland.Conn) *screens {
+	ss := &screens{conn: conn, byID: map[wayland.SurfaceID]*screen{}}
 	ss.onSetup = func(_ *screen, _ bool, err error) error { return err }
 	ss.onError = func(err error) error { return err }
 	return ss
@@ -270,19 +269,6 @@ func (ss *screens) Error(err error) {
 	}
 }
 
-// keyboardError reports whether a neferclient event error leaves the seat
-// without a usable keyboard (seat, keyboard or keymap setup). neferclient has
-// no typed errors for these, so its messages are matched.
-func keyboardError(err error) bool {
-	msg := err.Error()
-	for _, p := range [...]string{"neferclient: keymap", "neferclient: unsupported keymap", "neferclient: keyboard:", "neferclient: bind wl_seat"} {
-		if strings.HasPrefix(msg, p) {
-			return true
-		}
-	}
-	return false
-}
-
 func (ss *screens) setupFailed(s *screen, err error) {
 	if err = ss.onSetup(s, s.built, err); err != nil {
 		ss.fail(err)
@@ -293,7 +279,7 @@ func (ss *screens) setupFailed(s *screen, err error) {
 	}
 }
 
-func (ss *screens) Configure(id neferclient.SurfaceID, _, _ int32) {
+func (ss *screens) Configure(id wayland.SurfaceID, _, _ int32) {
 	if s := ss.byID[id]; s != nil {
 		if err := s.configure(); err != nil {
 			ss.setupFailed(s, err)
@@ -301,7 +287,7 @@ func (ss *screens) Configure(id neferclient.SurfaceID, _, _ int32) {
 	}
 }
 
-func (ss *screens) FeedbackDone(id neferclient.SurfaceID) {
+func (ss *screens) FeedbackDone(id wayland.SurfaceID) {
 	if s := ss.byID[id]; s != nil {
 		if err := s.setup(); err != nil {
 			ss.setupFailed(s, err)
@@ -309,20 +295,20 @@ func (ss *screens) FeedbackDone(id neferclient.SurfaceID) {
 	}
 }
 
-func (ss *screens) Scale(id neferclient.SurfaceID, _ float64) {
+func (ss *screens) Scale(id wayland.SurfaceID, _ float64) {
 	if s := ss.byID[id]; s != nil {
 		s.resize()
 	}
 }
 
-func (ss *screens) Frame(id neferclient.SurfaceID) {
+func (ss *screens) Frame(id wayland.SurfaceID) {
 	if s := ss.byID[id]; s != nil {
 		s.canPresent = true
 	}
 }
 
 func (ss *screens) FDReady(id uint64) {
-	if s := ss.byID[neferclient.SurfaceID(id>>32)]; s != nil {
+	if s := ss.byID[wayland.SurfaceID(id>>32)]; s != nil {
 		if err := s.released(id & 0xffffffff); err != nil {
 			ss.fail(err)
 		}

@@ -7,8 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"bnema.dev/neferclient"
-	"bnema.dev/nefergui"
+	"bnema.dev/libnefer/gui"
+	"bnema.dev/libnefer/wayland"
 	"bnema.dev/zerowrap"
 )
 
@@ -91,9 +91,9 @@ func (m *fadeModel) animatingAt(now time.Time) bool {
 }
 
 // fadeView applies queued retargets, then draws the overlay for this instant.
-func fadeView(f *nefergui.Frame, m *fadeModel) {
+func fadeView(f *gui.Frame, m *fadeModel) {
 	a, done := m.step(time.Now())
-	f.Root(nefergui.Inline(fadeCSS(a)))
+	f.Root(gui.Inline(fadeCSS(a)))
 	if done && m.started && m.to == 0 && m.finish != nil {
 		m.finish()
 	}
@@ -135,7 +135,7 @@ func (g guiFader) RunFade(ctx context.Context, m *fadeModel) (err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	m.finish = cancel
-	conn, err := neferclient.Connect(ctx, "")
+	conn, err := wayland.Connect(ctx, "")
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -191,7 +191,7 @@ type fader struct {
 }
 
 // cover adds the overlay surface of an output.
-func (f *fader) cover(o neferclient.Output) error {
+func (f *fader) cover(o wayland.Output) error {
 	if o.Name == "" { // wl_output older than v4: the compositor picks the output
 		if f.unnamed {
 			return nil // a second unnamed surface would land on the same output
@@ -203,13 +203,13 @@ func (f *fader) cover(o neferclient.Output) error {
 		return fmt.Errorf("fade surface for output %s: %w", o.Name, err)
 	}
 	s := newScreen(f.conn, surf, o, true)
-	s.view = func(fr *nefergui.Frame) { fadeView(fr, f.m) }
+	s.view = func(fr *gui.Frame) { fadeView(fr, f.m) }
 	f.add(s)
 	return nil
 }
 
 // OutputAdded covers an output that appeared during the fade.
-func (f *fader) OutputAdded(o *neferclient.Output) {
+func (f *fader) OutputAdded(o *wayland.Output) {
 	if !f.covers(o.Global) {
 		if err := f.cover(*o); err != nil {
 			f.fail(err)
@@ -229,7 +229,7 @@ func (f *fader) OutputRemoved(global uint32) {
 
 // Closed: the compositor closed an overlay surface. An output left without
 // one stays unfaded; the compositor chose to close it.
-func (f *fader) Closed(id neferclient.SurfaceID) {
+func (f *fader) Closed(id wayland.SurfaceID) {
 	if s := f.byID[id]; s != nil {
 		if s.name == "" {
 			f.unnamed = false
@@ -263,14 +263,14 @@ func fadeTicker(ctx context.Context, m *fadeModel) {
 
 // fadeLayer: overlay on one output, all anchors, no keyboard, fully
 // click-through. An empty output name lets the compositor choose.
-func fadeLayer(output string) neferclient.LayerConfig {
-	return neferclient.LayerConfig{
+func fadeLayer(output string) wayland.LayerConfig {
+	return wayland.LayerConfig{
 		Output:        output,
 		Namespace:     "neferafk-fade",
-		Level:         neferclient.LayerOverlay,
-		Anchors:       neferclient.AnchorTop | neferclient.AnchorBottom | neferclient.AnchorLeft | neferclient.AnchorRight,
-		Keyboard:      neferclient.KeyboardNone,
+		Level:         wayland.LayerOverlay,
+		Anchors:       wayland.AnchorTop | wayland.AnchorBottom | wayland.AnchorLeft | wayland.AnchorRight,
+		Keyboard:      wayland.KeyboardNone,
 		ExclusiveZone: -1,
-		InputRects:    []neferclient.Rect{},
+		InputRects:    []wayland.Rect{},
 	}
 }

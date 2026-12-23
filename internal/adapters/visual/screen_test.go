@@ -5,32 +5,49 @@ import (
 	"fmt"
 	"testing"
 
+	"bnema.dev/libnefer/wayland"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
-// The messages are the ones neferclient v0.2.0 reports through Handler.Error.
+// keyboardFailure is an event error that wraps wayland.ErrKeyboard and its
+// cause, under a message that names neither.
+func keyboardFailure(cause error) error {
+	return fmt.Errorf("event: %w: %w", wayland.ErrKeyboard, cause)
+}
+
+// The errors reach the locker the way Conn.Dispatch delivers them, through
+// Handler.Error: a keyboard failure fails the run, anything else is reported.
 func TestLockErrorPolicyEndsOnlyOnKeyboardFailures(t *testing.T) {
-	fatal := []error{
-		errors.New("neferclient: keymap descriptor unavailable"),
-		fmt.Errorf("neferclient: unsupported keymap format %d or size %d", 2, 0),
-		fmt.Errorf("neferclient: keymap: %w", errors.New("compile failed")),
-		fmt.Errorf("neferclient: keyboard: %w", errors.New("xkb context")),
-		fmt.Errorf("neferclient: bind wl_seat: %w", errors.New("gone")),
+	tests := []struct {
+		name  string
+		err   error
+		fatal bool
+	}{
+		{"keyboard", keyboardFailure(unix.EMFILE), true},
+		{"wrapped again", fmt.Errorf("dispatch: %w", keyboardFailure(wayland.ErrGlobalNotFound)), true},
+		{"joined", errors.Join(errors.New("other"), keyboardFailure(unix.EPIPE)), true},
+		{"cursor shape manager", fmt.Errorf("wayland: bind cursor shape manager: %w", wayland.ErrGlobalNotFound), false},
+		{"repeat timer", fmt.Errorf("wayland: repeat timer: %w", unix.EINVAL), false},
+		// The message alone decides nothing.
+		{"keymap message only", errors.New("wayland: keymap: compile failed"), false},
+		{"clipboard", wayland.ErrNoClipboard, false},
 	}
-	benign := []error{
-		fmt.Errorf("neferclient: bind cursor shape manager: %w", errors.New("gone")),
-		fmt.Errorf("neferclient: dmabuf format table index %d out of range", 9),
-		errors.New("neferclient: invalid fractional scale zero"),
-		errors.New("timerfd read: resource temporarily unavailable"),
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var reported []error
+			l := &locker{cfg: lockConfig{OnError: func(err error) { reported = append(reported, err) }}, screens: newScreens(nil)}
+			l.screens.onError = l.errorPolicy
+
+			l.Error(tt.err)
+
+			if tt.fatal {
+				require.ErrorIs(t, l.err, tt.err)
+				require.Empty(t, reported)
+				return
+			}
+			require.NoError(t, l.err)
+			require.Equal(t, []error{tt.err}, reported)
+		})
 	}
-	var reported []error
-	l := &locker{cfg: lockConfig{OnError: func(err error) { reported = append(reported, err) }}}
-	for _, err := range fatal {
-		require.ErrorIs(t, l.errorPolicy(err), err, "%v must end the lock run", err)
-	}
-	require.Empty(t, reported)
-	for _, err := range benign {
-		require.NoError(t, l.errorPolicy(err), "%v must not end the lock run", err)
-	}
-	require.Equal(t, benign, reported)
 }

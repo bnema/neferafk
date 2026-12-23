@@ -4,13 +4,13 @@ import (
 	"testing"
 	"time"
 
-	"bnema.dev/neferclient"
+	"bnema.dev/libnefer/wayland"
 	"github.com/stretchr/testify/require"
 )
 
 // boundLocker builds a locker over screens keyed by surface ID. Only output
 // selection runs here: neither drawing nor the connection is used.
-func boundLocker(output string, byID map[neferclient.SurfaceID]*screen) *locker {
+func boundLocker(output string, byID map[wayland.SurfaceID]*screen) *locker {
 	l := &locker{cfg: lockConfig{Output: output}, screens: &screens{byID: byID}}
 	l.rebind()
 	return l
@@ -20,11 +20,11 @@ func TestLockContentShowsOnEveryOutputByDefault(t *testing.T) {
 	hdmi := &screen{output: 49, name: "HDMI-A-1"}
 	dp := &screen{output: 50, name: "DP-2"}
 
-	l := boundLocker("", map[neferclient.SurfaceID]*screen{1: hdmi, 2: dp})
+	l := boundLocker("", map[wayland.SurfaceID]*screen{1: hdmi, 2: dp})
 	require.True(t, l.shows(hdmi))
 	require.True(t, l.shows(dp))
 
-	l = boundLocker("DP-9", map[neferclient.SurfaceID]*screen{1: hdmi, 2: dp})
+	l = boundLocker("DP-9", map[wayland.SurfaceID]*screen{1: hdmi, 2: dp})
 	require.True(t, l.shows(hdmi), "an absent lock.output shows the content everywhere")
 	require.True(t, l.shows(dp))
 }
@@ -32,7 +32,7 @@ func TestLockContentShowsOnEveryOutputByDefault(t *testing.T) {
 func TestLockOutputBindsContentWhileCovered(t *testing.T) {
 	hdmi := &screen{output: 49, name: "HDMI-A-1"}
 	dp := &screen{output: 50, name: "DP-2"}
-	byID := map[neferclient.SurfaceID]*screen{1: hdmi, 2: dp}
+	byID := map[wayland.SurfaceID]*screen{1: hdmi, 2: dp}
 
 	l := boundLocker("DP-2", byID)
 	require.False(t, l.shows(hdmi), "other outputs show black")
@@ -50,22 +50,22 @@ func TestLockOutputBindsContentWhileCovered(t *testing.T) {
 
 func TestCapsLockReachesLockState(t *testing.T) {
 	hdmi := &screen{output: 49, name: "HDMI-A-1"}
-	l := boundLocker("", map[neferclient.SurfaceID]*screen{1: hdmi})
-	l.secret = neferclient.NewSecretBuffer(lockSecretMax)
+	l := boundLocker("", map[wayland.SurfaceID]*screen{1: hdmi})
+	l.secret = wayland.NewSecretBuffer(lockSecretMax)
 	now := time.Now()
 	require.False(t, l.state(now).Caps)
-	l.ModifiersChanged(neferclient.ModCapsLock | neferclient.ModNumLock)
+	l.ModifiersChanged(wayland.ModCapsLock | wayland.ModNumLock)
 	require.True(t, l.state(now).Caps)
-	l.ModifiersChanged(neferclient.ModNumLock)
+	l.ModifiersChanged(wayland.ModNumLock)
 	require.False(t, l.state(now).Caps)
-	l.ModifiersChanged(neferclient.ModCapsLock)
+	l.ModifiersChanged(wayland.ModCapsLock)
 	l.ModifiersChanged(0) // keyboard dropped
 	require.False(t, l.state(now).Caps)
 }
 
 func TestFailuresCountOnlyRejectedAttempts(t *testing.T) {
-	l := boundLocker("", map[neferclient.SurfaceID]*screen{})
-	l.secret = neferclient.NewSecretBuffer(lockSecretMax)
+	l := boundLocker("", map[wayland.SurfaceID]*screen{})
+	l.secret = wayland.NewSecretBuffer(lockSecretMax)
 	ctl := newAuthController(testLog(), nil, boot(), workerTimeout)
 	l.cfg = newLockConfig(testLog(), ctl, make(chan struct{}, 1))
 	submit := func() { // the real wiring: OnSubmit queues a copy for the controller
@@ -102,8 +102,8 @@ func TestFailuresCountOnlyRejectedAttempts(t *testing.T) {
 }
 
 func TestLockedRecordsLockTime(t *testing.T) {
-	l := boundLocker("", map[neferclient.SurfaceID]*screen{})
-	l.secret = neferclient.NewSecretBuffer(lockSecretMax)
+	l := boundLocker("", map[wayland.SurfaceID]*screen{})
+	l.secret = wayland.NewSecretBuffer(lockSecretMax)
 	require.True(t, l.state(time.Now()).LockedAt.IsZero())
 	before := time.Now()
 	l.Locked()
@@ -111,19 +111,19 @@ func TestLockedRecordsLockTime(t *testing.T) {
 }
 
 func TestCtrlRevealsLockTimeAndPowerHelp(t *testing.T) {
-	l := boundLocker("", map[neferclient.SurfaceID]*screen{})
-	l.secret = neferclient.NewSecretBuffer(lockSecretMax)
+	l := boundLocker("", map[wayland.SurfaceID]*screen{})
+	l.secret = wayland.NewSecretBuffer(lockSecretMax)
 	now := time.Now()
-	l.ModifiersChanged(neferclient.ModCtrl)
+	l.ModifiersChanged(wayland.ModCtrl)
 	require.False(t, l.state(now).Ctrl, "not locked yet")
 	l.Locked()
 	require.True(t, l.state(now).Ctrl, "lock time shows without power actions")
 	require.False(t, l.state(now).PowerHelp, "power actions off")
 	l.cfg.PowerActions = true
 	require.True(t, l.state(now).PowerHelp)
-	l.ModifiersChanged(neferclient.ModCtrl | neferclient.ModShift)
+	l.ModifiersChanged(wayland.ModCtrl | wayland.ModShift)
 	require.False(t, l.state(now).PowerHelp, "Ctrl+Shift")
-	l.ModifiersChanged(neferclient.ModCtrl | neferclient.ModCapsLock)
+	l.ModifiersChanged(wayland.ModCtrl | wayland.ModCapsLock)
 	require.True(t, l.state(now).PowerHelp, "Caps Lock does not matter")
 	l.ModifiersChanged(0) // released, or keyboard dropped
 	require.False(t, l.state(now).PowerHelp)

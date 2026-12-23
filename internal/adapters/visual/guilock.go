@@ -9,9 +9,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"bnema.dev/libnefer/gui"
+	"bnema.dev/libnefer/wayland"
 	"bnema.dev/neferafk/internal/ports"
-	"bnema.dev/neferclient"
-	"bnema.dev/nefergui"
 )
 
 // errLockFinished reports that the compositor refused the session lock or
@@ -46,7 +46,7 @@ type lockState struct {
 type lockConfig struct {
 	// View builds the lock content. It shows on every output, or only on
 	// Output while that output is covered; other outputs then show black.
-	View func(*nefergui.Frame, lockState)
+	View func(*gui.Frame, lockState)
 	// Output binds the lock content to one output name; empty for all.
 	Output string
 	// OnLocked runs once when the compositor confirms the lock.
@@ -92,7 +92,7 @@ const (
 const lockSecretMax = ports.AuthMaxSecret + utf8.UTFMax
 
 // guiLocker runs ext-session-lock on its own Wayland connection with
-// neferclient and draws with one NeferGUI renderer per output.
+// wayland and draws with one gui renderer per output.
 type guiLocker struct{}
 
 // RunLock covers every output until an unlock requested on cfg.Unlock and
@@ -103,11 +103,11 @@ func (guiLocker) RunLock(ctx context.Context, cfg lockConfig) (err error) {
 	if cfg.View == nil {
 		return errors.New("lock needs a view")
 	}
-	conn, err := neferclient.Connect(ctx, "")
+	conn, err := wayland.Connect(ctx, "")
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
-	l := &locker{cfg: cfg, secret: neferclient.NewSecretBuffer(lockSecretMax), initial: map[uint32]bool{}}
+	l := &locker{cfg: cfg, secret: wayland.NewSecretBuffer(lockSecretMax), initial: map[uint32]bool{}}
 	l.screens = newScreens(conn)
 	l.screens.onSetup = l.setupPolicy
 	l.screens.onError = l.errorPolicy
@@ -127,7 +127,7 @@ func (guiLocker) RunLock(ctx context.Context, cfg lockConfig) (err error) {
 	}
 	outputs := conn.Outputs()
 	// A stable order keeps the first reported setup failure deterministic.
-	slices.SortFunc(outputs, func(a, b neferclient.Output) int { return cmp.Compare(a.Global, b.Global) })
+	slices.SortFunc(outputs, func(a, b wayland.Output) int { return cmp.Compare(a.Global, b.Global) })
 	for _, o := range outputs {
 		if err = l.cover(o); err != nil {
 			return err
@@ -161,9 +161,9 @@ type locker struct {
 	*screens
 
 	cfg       lockConfig
-	lock      *neferclient.Lock
-	seat      *neferclient.Seat
-	secret    *neferclient.SecretBuffer
+	lock      *wayland.Lock
+	seat      *wayland.Seat
+	secret    *wayland.SecretBuffer
 	bound     bool            // Output is covered: only it shows the lock content
 	initial   map[uint32]bool // outputs present at acquisition: their failures abort
 	status    lockStatus
@@ -209,13 +209,13 @@ func (l *locker) wait(ctx context.Context, retry <-chan time.Time) error {
 }
 
 // cover creates the lock surface of an output.
-func (l *locker) cover(o neferclient.Output) error {
+func (l *locker) cover(o wayland.Output) error {
 	surf, err := l.lock.NewSurface(o.Global)
 	if err != nil {
 		return fmt.Errorf("lock surface for output %s: %w", o.Name, err)
 	}
 	s := newScreen(l.conn, surf, o, false)
-	s.view = func(f *nefergui.Frame) { l.view(f, s) }
+	s.view = func(f *gui.Frame) { l.view(f, s) }
 	l.add(s)
 	l.rebind()
 	return nil
@@ -238,9 +238,9 @@ func (l *locker) rebind() {
 
 // view shows the lock content on every output, or only on the configured
 // output while it is covered; the others show plain black.
-func (l *locker) view(f *nefergui.Frame, s *screen) {
+func (l *locker) view(f *gui.Frame, s *screen) {
 	if !l.shows(s) {
-		f.Root(nefergui.Inline(cssBlack))
+		f.Root(gui.Inline(cssBlack))
 		return
 	}
 	l.cfg.View(f, l.state(time.Now()))
@@ -303,7 +303,7 @@ func (l *locker) setupPolicy(s *screen, rebuild bool, err error) error {
 // errorPolicy ends the run when the keyboard cannot work, as nobody could
 // type the secret; other event failures are reported and the lock goes on.
 func (l *locker) errorPolicy(err error) error {
-	if keyboardError(err) {
+	if errors.Is(err, wayland.ErrKeyboard) {
 		return err
 	}
 	if l.cfg.OnError != nil {
@@ -313,12 +313,12 @@ func (l *locker) errorPolicy(err error) error {
 }
 
 // Configure, FeedbackDone and OutputRemoved may drop a screen.
-func (l *locker) Configure(id neferclient.SurfaceID, w, h int32) {
+func (l *locker) Configure(id wayland.SurfaceID, w, h int32) {
 	l.screens.Configure(id, w, h)
 	l.rebind()
 }
 
-func (l *locker) FeedbackDone(id neferclient.SurfaceID) {
+func (l *locker) FeedbackDone(id wayland.SurfaceID) {
 	l.screens.FeedbackDone(id)
 	l.rebind()
 }
@@ -330,7 +330,7 @@ func (l *locker) OutputRemoved(global uint32) {
 }
 
 // OutputAdded covers an output that appeared after the lock was requested.
-func (l *locker) OutputAdded(o *neferclient.Output) {
+func (l *locker) OutputAdded(o *wayland.Output) {
 	if l.lock == nil || l.err != nil || l.covers(o.Global) {
 		return
 	}
@@ -365,7 +365,7 @@ func (l *locker) SecretChanged(int) { l.invalidateContent() }
 // repeats and secret keys) so a hold can be cancelled. Then it handles the
 // keys that are not secret text: Enter submits, Escape and Ctrl+U clear.
 // Before locked, Enter only clears.
-func (l *locker) Key(ev *neferclient.KeyEvent) {
+func (l *locker) Key(ev *wayland.KeyEvent) {
 	if l.lock != nil && l.power.keyEvent(ev, l.lock.Locked()) {
 		l.invalidateContent()
 	}
@@ -382,7 +382,7 @@ func (l *locker) Key(ev *neferclient.KeyEvent) {
 		default:
 			l.submit()
 		}
-	case ev.Keysym == keysymEscape, (ev.Keysym == keysymU || ev.Keysym == keysymUpperU) && ev.Modifiers&neferclient.ModCtrl != 0:
+	case ev.Keysym == keysymEscape, (ev.Keysym == keysymU || ev.Keysym == keysymUpperU) && ev.Modifiers&wayland.ModCtrl != 0:
 		l.clearSecret()
 	}
 }
@@ -396,9 +396,9 @@ func (l *locker) powerHelp() bool { return l.ctrlShown() && l.cfg.PowerActions }
 // ModifiersChanged tracks Caps Lock for the indicator bar and Ctrl for the
 // lock time and power shortcut help, and cancels a power hold once Ctrl is
 // no longer held.
-func (l *locker) ModifiersChanged(mods neferclient.Modifiers) {
+func (l *locker) ModifiersChanged(mods wayland.Modifiers) {
 	redraw := false
-	if caps := mods&neferclient.ModCapsLock != 0; caps != l.caps {
+	if caps := mods&wayland.ModCapsLock != 0; caps != l.caps {
 		l.caps = caps
 		redraw = true
 	}
@@ -408,7 +408,7 @@ func (l *locker) ModifiersChanged(mods neferclient.Modifiers) {
 		redraw = redraw || !l.at.IsZero()
 	}
 	// Ctrl held when the lock gained focus yields no Control release event.
-	if mods&neferclient.ModCtrl == 0 && l.power.cancel() {
+	if mods&wayland.ModCtrl == 0 && l.power.cancel() {
 		redraw = true
 	}
 	if redraw {
@@ -416,7 +416,7 @@ func (l *locker) ModifiersChanged(mods neferclient.Modifiers) {
 	}
 }
 
-// screenGone cancels a power hold when a lock surface closes: neferclient
+// screenGone cancels a power hold when a lock surface closes: wayland
 // then drops the held keys without a release or focus event, so the held
 // F key would otherwise fire at the end of the hold.
 func (l *locker) screenGone() {
@@ -426,7 +426,7 @@ func (l *locker) screenGone() {
 }
 
 // KeyboardFocus cancels a power hold when the lock loses the keyboard.
-func (l *locker) KeyboardFocus(_ neferclient.SurfaceID, focused bool) {
+func (l *locker) KeyboardFocus(_ wayland.SurfaceID, focused bool) {
 	if !focused && l.power.cancel() {
 		l.invalidateContent()
 	}

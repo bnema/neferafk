@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"bnema.dev/nefergui"
+	"bnema.dev/libnefer/gui"
 )
 
 // Lock look: black screen, one monospace box with a grey border. The masked
@@ -18,7 +18,7 @@ import (
 // laid out: a hold progress fill, or full white while Caps Lock is on. The
 // view sees only the typed-character count, never the secret.
 //
-// NeferGUI's flex layout does not center a fixed-width child across the
+// gui's flex layout does not center a fixed-width child across the
 // column here, so each field gets an explicit left margin derived from the
 // geometry below.
 const (
@@ -105,7 +105,7 @@ func barWidth(s lockState, w int) int {
 
 // barCSS styles the indicator bar. Its box always takes the same space; only
 // the white width changes. align-self keeps the box stretch from overriding
-// the width, and min-height lifts the 8px minimum NeferGUI gives spacers.
+// the width, and min-height lifts the 8px minimum gui gives spacers.
 func barCSS(s lockState, p promptKind) string {
 	w := passwordW
 	if p == promptPIN {
@@ -185,23 +185,23 @@ func maskFor(s lockState, p promptKind) (string, string) {
 }
 
 // UnlockBox draws the date line, the box and the balancing spacer.
-func UnlockBox(root nefergui.Node, s lockState, p promptKind, now time.Time) {
-	frame := root.Column(nefergui.Class("frame"), nefergui.Inline(cssFrame))
+func UnlockBox(root gui.Node, s lockState, p promptKind, now time.Time) {
+	frame := root.Column(gui.Class("frame"), gui.Inline(cssFrame))
 	clock, css := clockLine(s, now)
-	frame.Text(clock, nefergui.Key("clock"), nefergui.Inline(css))
-	box := frame.Column(nefergui.Class("box"), nefergui.Key("box"), nefergui.Inline(cssBox))
-	box.Spacer(nefergui.Key("hint-balance"), nefergui.Inline(cssHintBalance))
+	frame.Text(clock, gui.Key("clock"), gui.Inline(css))
+	box := frame.Column(gui.Class("box"), gui.Key("box"), gui.Inline(cssBox))
+	box.Spacer(gui.Key("hint-balance"), gui.Inline(cssHintBalance))
 	mask, css := maskFor(s, p)
-	box.Text(mask, nefergui.Key("mask"), nefergui.Inline(css))
-	box.Spacer(nefergui.Key("bar"), nefergui.Inline(barCSS(s, p)))
+	box.Text(mask, gui.Key("mask"), gui.Inline(css))
+	box.Spacer(gui.Key("bar"), gui.Inline(barCSS(s, p)))
 	hint, hcss := hintLine(s, p)
-	box.Text(hint, nefergui.Key("hint"), nefergui.Inline(hcss))
-	frame.Spacer(nefergui.Key("balance"), nefergui.Inline(cssBalance))
+	box.Text(hint, gui.Key("hint"), gui.Inline(hcss))
+	frame.Spacer(gui.Key("balance"), gui.Inline(cssBalance))
 }
 
 // lockView builds the whole lock screen.
-func lockView(f *nefergui.Frame, s lockState, p promptKind, now time.Time) {
-	UnlockBox(f.Root(nefergui.Class("screen"), nefergui.Inline(cssScreen)), s, p, now)
+func lockView(f *gui.Frame, s lockState, p promptKind, now time.Time) {
+	UnlockBox(f.Root(gui.Class("screen"), gui.Inline(cssScreen)), s, p, now)
 }
 
 // clockPoll is short because the monotonic timer stops during suspend: a

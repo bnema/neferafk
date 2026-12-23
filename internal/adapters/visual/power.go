@@ -3,8 +3,8 @@ package visual
 import (
 	"time"
 
+	"bnema.dev/libnefer/wayland"
 	"bnema.dev/neferafk/internal/ports"
-	"bnema.dev/neferclient"
 )
 
 // Power shortcut keys (xkb keysyms).
@@ -39,9 +39,9 @@ type powerHold struct {
 // keyEvent applies one key event and reports whether it changed the hold, so
 // the caller redraws. locked is false before the compositor confirmed the
 // lock: no shortcut works then.
-func (h *powerHold) keyEvent(ev *neferclient.KeyEvent, locked bool) (changed bool) {
+func (h *powerHold) keyEvent(ev *wayland.KeyEvent, locked bool) (changed bool) {
 	if h.key != 0 {
-		ctrlGone := ev.Modifiers&neferclient.ModCtrl == 0 || ev.Keysym == keysymControlL || ev.Keysym == keysymControlR
+		ctrlGone := ev.Modifiers&wayland.ModCtrl == 0 || ev.Keysym == keysymControlL || ev.Keysym == keysymControlR
 		switch {
 		case ev.Repeat && ev.Keysym == h.key:
 			return false
@@ -112,6 +112,6 @@ func (h *powerHold) advance(now time.Time) {
 
 // ctrlAlone reports whether Ctrl is held without Shift, Alt or Super. Caps
 // Lock does not matter.
-func ctrlAlone(m neferclient.Modifiers) bool {
-	return m&(neferclient.ModCtrl|neferclient.ModAlt|neferclient.ModSuper|neferclient.ModShift) == neferclient.ModCtrl
+func ctrlAlone(m wayland.Modifiers) bool {
+	return m&(wayland.ModCtrl|wayland.ModAlt|wayland.ModSuper|wayland.ModShift) == wayland.ModCtrl
 }

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"bnema.dev/libnefer/gui"
 	"bnema.dev/neferafk/internal/ports"
-	"bnema.dev/nefergui"
 	"github.com/stretchr/testify/require"
 )
 
@@ -104,7 +104,7 @@ func TestHeadlessLockSubmitsTypedSecretAndUnlocksOnRequest(t *testing.T) {
 	unlock := make(chan struct{}, 1)
 	status := make(chan lockStatus, 1)
 	cfg := lockConfig{
-		View:          func(f *nefergui.Frame, st lockState) { lockView(f, st, promptPassword, time.Now()) },
+		View:          func(f *gui.Frame, st lockState) { lockView(f, st, promptPassword, time.Now()) },
 		OnLocked:      func() { locked <- struct{}{} },
 		OnSubmit:      func(secret []byte) { submits <- append([]byte(nil), secret...) },
 		OnOutputError: func(output string, _ error) { outputErrs <- output },

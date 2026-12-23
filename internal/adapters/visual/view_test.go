@@ -6,7 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"bnema.dev/neferclient"
+	"bnema.dev/libnefer/wayland"
 	"github.com/stretchr/testify/require"
 )
 
@@ -46,12 +46,12 @@ func TestFadeKeepsTickingUntilEverySurfaceDrewTheEnd(t *testing.T) {
 func TestFadeLayerIsClickThroughOverlayOnEveryOutput(t *testing.T) {
 	l := fadeLayer("DP-1")
 	require.Equal(t, "DP-1", l.Output)
-	require.Equal(t, neferclient.LayerOverlay, l.Level)
-	require.Equal(t, neferclient.KeyboardNone, l.Keyboard)
+	require.Equal(t, wayland.LayerOverlay, l.Level)
+	require.Equal(t, wayland.KeyboardNone, l.Keyboard)
 	require.Equal(t, int32(-1), l.ExclusiveZone)
 	require.NotNil(t, l.InputRects)
 	require.Empty(t, l.InputRects)
-	all := neferclient.AnchorTop | neferclient.AnchorBottom | neferclient.AnchorLeft | neferclient.AnchorRight
+	all := wayland.AnchorTop | wayland.AnchorBottom | wayland.AnchorLeft | wayland.AnchorRight
 	require.Equal(t, all, l.Anchors)
 }
 

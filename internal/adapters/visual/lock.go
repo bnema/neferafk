@@ -7,9 +7,9 @@ import (
 	"os"
 	"time"
 
+	"bnema.dev/libnefer/gui"
 	"bnema.dev/neferafk/internal/adapters/visualproc"
 	"bnema.dev/neferafk/internal/ports"
-	"bnema.dev/nefergui"
 	"bnema.dev/zerowrap"
 )
 
@@ -245,7 +245,7 @@ func (s *session) startLock(ctx context.Context, c ports.VisualLock) *lockRun {
 func newLockConfig(log zerowrap.Logger, ctl *authController, locked chan<- struct{}) lockConfig {
 	log = log.WithField("component", "visual-lock")
 	return lockConfig{
-		View: func(f *nefergui.Frame, st lockState) {
+		View: func(f *gui.Frame, st lockState) {
 			lockView(f, st, promptKind(ctl.prompt.Load()), time.Now())
 		},
 		OnLocked: func() {
@@ -261,7 +261,7 @@ func newLockConfig(log zerowrap.Logger, ctl *authController, locked chan<- struc
 		},
 		OnError: func(err error) {
 			// An event failure that leaves the keyboard usable. Messages
-			// come from neferclient and never carry typed input.
+			// come from wayland and never carry typed input.
 			log.Warn().Err(err).Msg("lock event failed")
 		},
 		OnSubmit: ctl.submit,
