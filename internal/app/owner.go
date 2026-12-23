@@ -45,6 +45,8 @@ type Options struct {
 	LookupEnv func(string) (string, bool)
 	Log       zerowrap.Logger
 	// RetryMin/RetryMax bound the lock (re)spawn backoff; defaults 250ms/5s.
+	// The backoff returns to RetryMin once a visual has stayed up for RetryMax
+	// after confirming the lock.
 	RetryMin, RetryMax time.Duration
 	// Gate, when set, makes Run fail with *UnsupportedError unless the latest
 	// Wayland report and the first System report (if ExpectSystem) are
@@ -80,6 +82,7 @@ type Owner struct {
 	lockGen    ports.Generation
 	delay      time.Duration
 	retry      *time.Timer
+	stable     *time.Timer // runs while a confirmed visual proves itself
 	sleeping   bool
 	sleepCycle uint64
 	wlCaps     *ports.Capabilities
@@ -111,6 +114,8 @@ func NewOwner(o Options, in Inputs, out Outputs) (*Owner, error) {
 	ow := &Owner{policy: p, cfg: o.Config, startAuth: o.Config.Auth, startWL: w, startSY: s, opt: o, in: in, out: out, log: o.Log.WithField("component", "app"), initial: initial, regGen: map[uint64]ports.Generation{}, regOrigin: map[uint64]time.Time{}, idle: map[uint32]map[time.Duration]bool{}, seats: map[uint32]bool{}, fired: map[uint64]bool{}, delay: o.RetryMin}
 	ow.retry = time.NewTimer(time.Hour)
 	ow.retry.Stop()
+	ow.stable = time.NewTimer(time.Hour)
+	ow.stable.Stop()
 	ow.deferred = time.NewTimer(time.Hour)
 	ow.deferred.Stop()
 	ow.gated = !o.Gate
@@ -121,6 +126,7 @@ func NewOwner(o Options, in Inputs, out Outputs) (*Owner, error) {
 // *UnsupportedError when the startup gate fails, or a fatal channel error.
 func (o *Owner) Run(ctx context.Context) error {
 	defer o.retry.Stop()
+	defer o.stable.Stop()
 	defer o.deferred.Stop()
 	defer o.shutdown()
 	for _, e := range o.initial {
@@ -194,6 +200,8 @@ func (o *Owner) Run(ctx context.Context) error {
 			err = o.control(ctx, req)
 		case <-o.retry.C:
 			err = o.startLock(ctx)
+		case <-o.stable.C:
+			o.delay = o.opt.RetryMin
 		case <-o.deferred.C:
 			err = o.fireDue(ctx)
 		}
@@ -513,7 +521,10 @@ func (o *Owner) system(ctx context.Context, ev ports.SystemEvent) error {
 func (o *Owner) visual(ctx context.Context, ev ports.VisualEvent) error {
 	switch v := ev.(type) {
 	case ports.LockConfirmed:
-		o.delay = o.opt.RetryMin
+		// Confirming proves little: a visual that then dies must keep backing off.
+		if o.lockWanted() && v.Generation == o.lockGen {
+			o.stable.Reset(o.opt.RetryMax)
+		}
 		return o.handle(ctx, v)
 	case ports.LockReleased:
 		if err := o.handle(ctx, v); err != nil {
@@ -522,10 +533,12 @@ func (o *Owner) visual(ctx context.Context, ev ports.VisualEvent) error {
 		if !o.lockWanted() {
 			o.lockGen = 0
 			o.retry.Stop()
+			o.stable.Stop()
 		}
 	case ports.PowerRequested:
 		o.power(v)
 	case ports.VisualExited:
+		o.stable.Stop()
 		if o.lockWanted() {
 			// A dead lock visual leaves the session locked; bring it back.
 			o.log.Warn().Err(v.Err).Uint64("generation", uint64(o.lockGen)).Msg("lock visual exited; respawning")
