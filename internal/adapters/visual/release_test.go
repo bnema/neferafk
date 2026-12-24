@@ -317,6 +317,47 @@ func TestLockRequestAfterTheReleaseEndsTheProcess(t *testing.T) {
 	}
 }
 
+// Before the release, a repeated request changes nothing: the lock screen stays
+// up and still unlocks.
+func TestLockRequestDuringAHeldLockKeepsIt(t *testing.T) {
+	for name, next := range map[string]ports.Generation{"same generation": gen, "new generation": gen + 1} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfgs := make(chan lockConfig, 1)
+				h := newHarnessRun(t, func(_ context.Context, cfg lockConfig) error {
+					cfgs <- cfg
+					<-cfg.Unlock
+					cfg.OnUnlocked()
+					return nil
+				})
+				w := expectWorker(t, h.l)
+				h.sendLock(t)
+				cfg := <-cfgs
+				w.bootstrap(t)
+				w.ready(t)
+				cfg.OnLocked()
+				require.Equal(t, ports.LockConfirmed{Generation: gen}, h.event(t))
+
+				auth := boot()
+				auth.Generation = uint64(next)
+				require.NoError(t, visualproc.WriteCommand(h.cmdW, ports.VisualLock{Generation: next, Auth: auth}))
+				synctest.Wait()
+				select {
+				case err := <-h.done:
+					t.Fatalf("the lock screen ended: %v", err)
+				default:
+				}
+
+				cfg.OnSubmit([]byte("good"))
+				attempt := w.attempt(t)
+				w.result(t, attempt.Attempt, ports.AuthSuccess)
+				require.Equal(t, ports.LockReleased{Generation: gen}, h.event(t))
+				require.NoError(t, <-h.done)
+			})
+		})
+	}
+}
+
 // The lock surfaces cover the screen: the fade is cancelled once confirmed.
 func TestConfirmationCancelsTheFade(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
