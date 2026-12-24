@@ -43,18 +43,28 @@ func Watch(ctx context.Context, path string, out chan<- ports.ConfigChanged, fai
 			default:
 			}
 		}
-		opts := kvconf.WatchOptions{Poll: fallbackPoll}
+		polling := make(chan struct{})
+		polled := make(chan error, 1)
+		go func() {
+			polled <- kvWatch(ctx, path, kvconf.WatchOptions{Poll: fallbackPoll, Ready: polling}, changed)
+		}()
 		select {
-		case <-installed: // closed by the native watch before it failed
-		default:
-			opts.Ready = installed
+		case <-polling:
+		case watchErr = <-polled:
+			return
 		}
-		// Changes made while nothing watched are seen by this reload.
+		// Changes made while nothing watched are seen by this reload, which
+		// must come after the poller took its baseline.
 		select {
 		case changed <- struct{}{}:
 		default:
 		}
-		watchErr = kvWatch(ctx, path, opts, changed)
+		select {
+		case <-installed: // closed by the native watch before it failed
+		default:
+			close(installed)
+		}
+		watchErr = <-polled
 	}()
 	defer func() { cancel(); <-done }()
 

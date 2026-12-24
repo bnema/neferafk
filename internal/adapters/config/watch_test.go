@@ -267,3 +267,38 @@ func TestWatchFallsBackToPolling(t *testing.T) {
 		})
 	}
 }
+
+// A change saved after the native watch failed and before the poller watches
+// must still be published.
+func TestWatchPublishesChangeMadeBeforeThePollerWatches(t *testing.T) {
+	orig, origPoll := kvWatch, fallbackPoll
+	t.Cleanup(func() { kvWatch, fallbackPoll = orig, origPoll })
+	fallbackPoll = 20 * time.Millisecond
+	saved := make(chan struct{})
+	kvWatch = func(ctx context.Context, path string, opts kvconf.WatchOptions, out chan<- struct{}) error {
+		if opts.Poll == 0 {
+			close(opts.Ready)
+			return errors.New("no space left on device")
+		}
+		<-saved // the poller starts late, as on a loaded machine
+		return orig(ctx, path, opts, out)
+	}
+	path := filepath.Join(t.TempDir(), "config")
+	save(t, path, "lock.after=1m\n")
+	out := make(chan ports.ConfigChanged, 4)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Watch(ctx, path, out, nil, nil) }()
+	if got := recv(t, out); got.Config.LockAfter != time.Minute {
+		t.Fatal(got)
+	}
+	save(t, path, "lock.after=2m\n")
+	close(saved)
+	if got := recv(t, out); got.Config.LockAfter != 2*time.Minute {
+		t.Fatal(got)
+	}
+	cancel()
+	if err := recv(t, done); err != nil {
+		t.Fatal(err)
+	}
+}
