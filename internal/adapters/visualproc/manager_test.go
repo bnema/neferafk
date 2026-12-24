@@ -124,9 +124,13 @@ func TestWriteFailureRetriesOnFreshProcessThenReports(t *testing.T) {
 func TestReleasedLockAllowsRelockOfSameGenerationNumber(t *testing.T) {
 	r := newRig(t)
 	s, ev := newSession(t)
+	s2, _ := newSession(t)
 	r.launcher.EXPECT().Launch(mock.Anything, mock.Anything).Return(s, nil).Once()
-	s.EXPECT().Send(mock.Anything).Return(nil).Twice()
-	s.EXPECT().Close().Return(nil).Once()
+	r.launcher.EXPECT().Launch(mock.Anything, mock.Anything).Return(s2, nil).Once()
+	s.EXPECT().Send(mock.Anything).Return(nil).Once()
+	s.EXPECT().Close().Return(nil).Once() // the released one is not reused
+	s2.EXPECT().Send(mock.Anything).Return(nil).Once()
+	s2.EXPECT().Close().Return(nil).Once()
 	lock := ports.VisualLock{Generation: 1, Auth: ports.AuthBootstrap{Generation: 1}}
 	r.m.Lock(context.Background(), lock)
 	ev <- ports.LockReleased{Generation: 1}

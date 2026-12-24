@@ -62,6 +62,9 @@ type lockConfig struct {
 	// OnSubmit runs when Enter is pressed after locked with a non-empty
 	// secret. It must not block. secret is wiped right after it returns.
 	OnSubmit func(secret []byte)
+	// OnUnlocked runs once the compositor has processed the unlock, before
+	// anything is freed. It must not block.
+	OnUnlocked func()
 	// Unlock, when it receives a value, unlocks the session once locked. It
 	// is the only unlock path. Closing it is not a request.
 	Unlock <-chan struct{}
@@ -143,8 +146,7 @@ func (guiLocker) RunLock(ctx context.Context, cfg lockConfig) (err error) {
 			return err
 		}
 		if l.unlock && l.lock.Locked() {
-			l.secret.Wipe()
-			return l.lock.Unlock() // roundtrips: the compositor processed it
+			return l.release()
 		}
 		pending, err := l.screens.drawAll()
 		if err != nil {
@@ -155,6 +157,19 @@ func (guiLocker) RunLock(ctx context.Context, cfg lockConfig) (err error) {
 			retry = time.After(gpuRetry)
 		}
 	}
+}
+
+// release unlocks the session and reports it before anything is freed: the
+// cleanup that follows waits on the GPU without a deadline.
+func (l *locker) release() error {
+	l.secret.Wipe()
+	if err := l.lock.Unlock(); err != nil { // roundtrips: the compositor processed it
+		return err
+	}
+	if l.cfg.OnUnlocked != nil {
+		l.cfg.OnUnlocked()
+	}
+	return nil
 }
 
 // finish ends a run, whatever its outcome: it wipes the typed secret first,

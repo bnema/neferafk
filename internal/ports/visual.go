@@ -29,6 +29,8 @@ type Visual interface {
 	// re-spawn: a crashed lock visual leaves the compositor locked and the
 	// respawn re-acquires. req.Auth.EnvPIN ownership transfers to the
 	// implementation, which wipes it once written to the private pipe.
+	// A visual that reported LockReleased is over: it gets no further request,
+	// nothing more of it is delivered, and it is killed if it does not exit.
 	Lock(ctx context.Context, req VisualLock) error
 	// Close kills and reaps any visual process. Killing a lock visual leaves
 	// the compositor locked; it never unlocks.

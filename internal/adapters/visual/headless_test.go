@@ -156,6 +156,7 @@ type headlessLock struct {
 	drawn    chan [2]int // logical size of each output, on its first frame
 	problems chan string
 	unlock   chan struct{}
+	unlocked chan struct{}
 	done     chan error
 	cancel   context.CancelFunc
 }
@@ -164,7 +165,7 @@ func runHeadlessLock(t *testing.T) *headlessLock {
 	t.Helper()
 	l := &headlessLock{
 		locked: make(chan struct{}, 1), drawn: make(chan [2]int, 8), problems: make(chan string, 8),
-		unlock: make(chan struct{}, 1), done: make(chan error, 1),
+		unlock: make(chan struct{}, 1), unlocked: make(chan struct{}, 1), done: make(chan error, 1),
 	}
 	problem := func(s string) {
 		select {
@@ -183,6 +184,7 @@ func runHeadlessLock(t *testing.T) *headlessLock {
 			lockView(f, st, promptPassword, time.Now())
 		},
 		OnLocked:      func() { l.locked <- struct{}{} },
+		OnUnlocked:    func() { l.unlocked <- struct{}{} },
 		OnSubmit:      func([]byte) { problem("a secret was submitted") },
 		OnOutputError: func(output string, err error) { problem(output + ": " + err.Error()) },
 		OnError:       func(err error) { problem(err.Error()) },
@@ -266,8 +268,9 @@ func TestHeadlessLockConfirmsAndUnlocksOnRequest(t *testing.T) {
 
 	l.unlock <- struct{}{}
 
-	require.NoError(t, recvHeadless(t, l.done))
+	recvHeadless(t, l.unlocked)
 	h.requireUnlocked(t)
+	require.NoError(t, recvHeadless(t, l.done))
 	require.Empty(t, l.problems)
 }
 

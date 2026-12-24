@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"syscall"
 	"testing"
 	"time"
@@ -32,10 +33,20 @@ func TestMain(m *testing.M) {
 			os.Exit(11)
 		}
 		os.Exit(0)
+	case "stubborn": // report the release, then never leave
+		signal.Ignore(syscall.SIGTERM)
+		cmd, err := ReadCommand(os.NewFile(3, "cmd"))
+		lock, ok := cmd.(ports.VisualLock)
+		if err != nil || !ok || WriteEvent(os.NewFile(4, "ev"), ports.LockReleased{Generation: lock.Generation}) != nil {
+			os.Exit(10)
+		}
+		time.Sleep(time.Hour) // the hung cleanup
 	case "crash":
 		os.Exit(7)
 	}
 }
+
+func testLogger() zerowrap.Logger { return zerowrap.New(zerowrap.Config{Output: io.Discard}) }
 
 func launcher(mode string) *Launcher {
 	exe, _ := os.Executable()

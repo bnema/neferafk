@@ -40,6 +40,7 @@ func newHarnessRun(t *testing.T, runLock func(context.Context, lockConfig) error
 			h.cfgs <- cfg
 			select {
 			case <-cfg.Unlock:
+				cfg.OnUnlocked()
 				return nil
 			case <-ctx.Done():
 				return ctx.Err()

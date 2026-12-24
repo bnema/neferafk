@@ -13,6 +13,10 @@ import (
 	"bnema.dev/zerowrap"
 )
 
+// cleanupGrace is how long the process outlives a released lock while its
+// surfaces and GPU objects are freed.
+const cleanupGrace = 2 * time.Second
+
 var errLockWithoutAuth = errors.New("session lock ended without authentication success")
 
 // lockRunner is the session-lock seam over guiLocker.
@@ -70,6 +74,8 @@ type lockRun struct {
 	authDone chan struct{} // auth controller stopped and worker killed
 	locked   chan struct{}
 	power    chan ports.PowerAction // OnPower requests, written out by run
+	released chan struct{}          // the compositor processed the unlock
+	reported bool                   // LockReleased was written
 }
 
 func (s *session) readCommands(ctx context.Context, out chan<- cmdMsg) {
@@ -102,23 +108,63 @@ func (s *session) run(ctx context.Context) error {
 	cmdC := (<-chan cmdMsg)(cmdCh)
 	var fd *fadeRun
 	var lk *lockRun
-	stopFade := func() {
+	// The fade frees GPU objects when it ends, which can hang: exiting waits
+	// for it, but not for ever. Once released, exitBy bounds everything.
+	var exitBy time.Time
+	defer func() {
+		if fd == nil {
+			return
+		}
+		fd.cancel()
+		wait := cleanupGrace
+		if !exitBy.IsZero() {
+			wait = time.Until(exitBy)
+		}
+		select {
+		case <-fd.done:
+		case <-time.After(wait):
+		}
+	}()
+	// confirm writes LockConfirmed. The fade only gets cancelled: waiting for
+	// it here would hold up the report of the release.
+	confirm := func() {
+		lk.locked = nil
+		if err := visualproc.WriteEvent(s.events, ports.LockConfirmed{Generation: lk.gen}); err != nil {
+			s.log.Warn().Err(err).Msg("lock confirmation not delivered")
+		}
 		if fd != nil {
 			fd.cancel()
-			<-fd.done
-			fd = nil
 		}
 	}
-	defer func() { stopFade() }()
+	var expired <-chan time.Time // ends the cleanup after a release
+	// report writes LockReleased, once, for an unlock that the authentication
+	// worker's success allowed, and starts the exit deadline.
+	report := func() {
+		if lk.reported || !lk.ctl.succeeded.Load() {
+			return
+		}
+		// The daemon ignores the release of a lock it did not see confirmed.
+		select {
+		case <-lk.locked:
+			confirm()
+		default:
+		}
+		lk.reported = true
+		exitBy, expired = time.Now().Add(cleanupGrace), time.After(cleanupGrace)
+		if err := visualproc.WriteEvent(s.events, ports.LockReleased{Generation: lk.gen}); err != nil {
+			s.log.Warn().Err(err).Msg("lock release not delivered")
+		}
+	}
 	for {
 		var lockDone <-chan error
 		var lockedC <-chan struct{}
 		var fadeDone <-chan error
 		var powerC <-chan ports.PowerAction
+		var releasedC <-chan struct{}
 		sig := ctx.Done()
 		if lk != nil {
 			// A held lock ignores termination requests: only unlock ends it.
-			lockDone, lockedC, powerC, sig = lk.done, lk.locked, lk.power, nil
+			lockDone, lockedC, powerC, releasedC, sig = lk.done, lk.locked, lk.power, lk.released, nil
 		}
 		if fd != nil {
 			fadeDone = fd.done
@@ -151,6 +197,15 @@ func (s *session) run(ctx context.Context) error {
 					fd.m.send(fadeCmd{black: true, dur: c.Duration})
 				}
 			case ports.VisualLock:
+				if lk != nil && lk.reported {
+					// A daemon that missed the release, such as an older
+					// one: only a new process can lock again.
+					clear(c.Auth.EnvPIN)
+					s.log.Warn().Msg("lock requested after the release; exiting")
+					lk.end()
+					exitBy = time.Now()
+					return nil
+				}
 				if lk != nil {
 					if lk.gen != c.Generation {
 						s.log.Warn().Msg("lock for another generation ignored")
@@ -161,11 +216,15 @@ func (s *session) run(ctx context.Context) error {
 				lk = s.startLock(ctx, c)
 			}
 		case <-lockedC:
-			lk.locked = nil
-			if err := visualproc.WriteEvent(s.events, ports.LockConfirmed{Generation: lk.gen}); err != nil {
-				s.log.Warn().Err(err).Msg("lock confirmation not delivered")
-			}
-			stopFade()
+			confirm()
+		case <-releasedC:
+			report()
+		case <-expired:
+			// The session is open and the daemon knows it. Exiting frees what
+			// the cleanup could not.
+			s.log.Warn().Dur("grace", cleanupGrace).Msg("cleanup after the unlock did not finish; exiting")
+			lk.end()
+			return nil
 		case a := <-powerC:
 			if err := visualproc.WriteEvent(s.events, ports.PowerRequested{Generation: lk.gen, Action: a}); err != nil {
 				s.log.Warn().Err(err).Msg("power request not delivered")
@@ -183,29 +242,39 @@ func (s *session) run(ctx context.Context) error {
 				return nil // reveal finished
 			}
 		case err := <-lockDone:
-			lk.cancel()
-			<-lk.authDone
-			// The UI may have queued a submission after the controller left.
-			lk.ctl.drainSubmits()
-			clear(lk.boot.EnvPIN)
-			gen, succeeded := lk.gen, lk.ctl.succeeded.Load()
+			select {
+			case <-releasedC: // unlocked, and RunLock already returned
+				report()
+			default:
+			}
+			lk.end()
+			released := lk.reported
 			lk = nil
+			if released {
+				if err != nil {
+					s.log.Warn().Err(err).Msg("cleanup after the unlock failed")
+				}
+				return nil
+			}
 			if err != nil {
 				s.log.Error().Err(err).Msg("session lock ended without unlock")
 				return err
 			}
-			if !succeeded {
-				// RunLock returning nil is not an authorization: only the
-				// worker's AuthSuccess may release the lock.
-				s.log.Error().Msg("session lock ended without authentication success")
-				return errLockWithoutAuth
-			}
-			if werr := visualproc.WriteEvent(s.events, ports.LockReleased{Generation: gen}); werr != nil {
-				s.log.Warn().Err(werr).Msg("lock release not delivered")
-			}
-			return nil
+			// RunLock returning nil is not an authorization: only an unlock
+			// after the worker's AuthSuccess releases the lock.
+			s.log.Error().Msg("session lock ended without authentication success")
+			return errLockWithoutAuth
 		}
 	}
+}
+
+// end stops the authentication and wipes what it held.
+func (lk *lockRun) end() {
+	lk.cancel()
+	<-lk.authDone
+	// The UI may have queued a submission after the controller left.
+	lk.ctl.drainSubmits()
+	clear(lk.boot.EnvPIN)
 }
 
 func (s *session) startFade(ctx context.Context) *fadeRun {
@@ -223,13 +292,14 @@ func (s *session) startLock(ctx context.Context, c ports.VisualLock) *lockRun {
 	l := &lockRun{
 		gen: c.Generation, boot: c.Auth, ctl: ctl, cancel: cancel,
 		done: make(chan error, 1), authDone: make(chan struct{}), locked: make(chan struct{}, 1),
-		power: make(chan ports.PowerAction, 1),
+		power: make(chan ports.PowerAction, 1), released: make(chan struct{}, 1),
 	}
 	go func() { defer close(l.authDone); ctl.run(lctx) }()
 	go clockWake(lctx.Done(), ctl.wake)
 	lcfg := newLockConfig(s.log, ctl, l.locked)
 	lcfg.Output = c.Output
 	lcfg.PowerActions = c.PowerActions
+	lcfg.OnUnlocked = func() { l.released <- struct{}{} } // cap 1, sent once
 	lcfg.OnPower = func(a ports.PowerAction) {
 		select {
 		case l.power <- a:
