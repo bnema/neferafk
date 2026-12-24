@@ -113,7 +113,7 @@ next:
 	config := filepath.Join(root, "neferwl.conf")
 	require.NoError(t, os.WriteFile(config, []byte("animations = off\n"), 0o600))
 
-	// Registered before the session exists: a partial start is removed too.
+	// Registered before the session exists, so that no failure below skips it.
 	created := false
 	t.Cleanup(func() {
 		if out, err := h.run("session", "rm", h.id); err != nil && created {
@@ -121,6 +121,7 @@ next:
 		}
 	})
 	out, err := h.run("session", "new", "--id", h.id, "--size", "640x480,320x240", "--ttl", "2m", "--config", config,
+		"--start-timeout", "15s", // under the limit of run: NeferWL stops a slow start itself
 		"--", "--no-terminal", "--no-xwayland")
 	require.NoError(t, err, "session new: %s", exitOutput(err))
 	created = true
