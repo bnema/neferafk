@@ -1,6 +1,7 @@
 package visual
 
 import (
+	"errors"
 	"testing"
 
 	"bnema.dev/libnefer/wayland"
@@ -89,6 +90,21 @@ func TestEscapeAndCtrlUWipeTheSecret(t *testing.T) {
 			require.Empty(t, *submitted)
 		})
 	}
+}
+
+func TestFinishWipesTheSecretBeforeDisconnecting(t *testing.T) {
+	l, secret, submitted := keyLocker(t, true) // strict: no Unlock
+	wiped := false
+	secret.EXPECT().Wipe().Run(func() { wiped = true }).Once()
+	lost := errors.New("connection lost")
+
+	err := l.finish(func() error {
+		require.True(t, wiped, "disconnected before the secret was wiped")
+		return lost
+	})
+
+	require.ErrorIs(t, err, lost)
+	require.Empty(t, *submitted)
 }
 
 func TestOtherKeyEventsLeaveTheSecretAlone(t *testing.T) {

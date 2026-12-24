@@ -117,10 +117,7 @@ func (guiLocker) RunLock(ctx context.Context, cfg lockConfig) (err error) {
 		l.power.fire = cfg.OnPower
 	}
 	defer l.power.cancel()
-	defer func() {
-		l.secret.Wipe()
-		err = errors.Join(err, conn.Close(), l.screens.closeAll())
-	}()
+	defer func() { err = errors.Join(err, l.finish(conn.Close)) }()
 	// Lock at once, even with no output yet: outputs that appear later are
 	// covered by OutputAdded, and the session is locked meanwhile.
 	lock, err := conn.Lock()
@@ -158,6 +155,13 @@ func (guiLocker) RunLock(ctx context.Context, cfg lockConfig) (err error) {
 			retry = time.After(gpuRetry)
 		}
 	}
+}
+
+// finish ends a run, whatever its outcome: it wipes the typed secret first,
+// then disconnects and frees the screens. It never unlocks.
+func (l *locker) finish(disconnect func() error) error {
+	l.secret.Wipe()
+	return errors.Join(disconnect(), l.screens.closeAll())
 }
 
 // sessionLock is the part of *wayland.Lock the locker drives.
