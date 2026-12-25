@@ -1,5 +1,5 @@
-bnema.dev/go-wayland-bindings v0.2.0 h1:I5NueVR/VD4N8r4k8sLu4ANNACFbs2eHwnM8JKCaAkE=
-bnema.dev/go-wayland-bindings v0.2.0/go.mod h1:asOWLoQgFHSorzsUrjZi20EA7FYnBOiquTNoOy98x3E=
+bnema.dev/go-wayland-bindings v0.4.0 h1:E2SJlpchSC43UHcMgx0cbmDFUYi1HSiIapBSjzudC6I=
+bnema.dev/go-wayland-bindings v0.4.0/go.mod h1:u9UbRkmIKI2SNJXuujfLPjEHeRc/bD7YPWuoim9GuMg=
 bnema.dev/kvconf v0.2.0 h1:EtDq3aq3fmb89bZYf64kr4dM/gzHzB851diFzhR3Am0=
 bnema.dev/kvconf v0.2.0/go.mod h1:t0zTTL01/CDF++mlS1IErZhy0OF3+HwhGvJvspoiNHY=
 bnema.dev/libnefer/gui v0.20.1 h1:YxQ5a6waw3ABsfQvBOx+HKlT4Es/LKvMQUjSG9dCX2s=
