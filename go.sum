@@ -2,8 +2,8 @@ bnema.dev/go-wayland-bindings v0.4.0 h1:E2SJlpchSC43UHcMgx0cbmDFUYi1HSiIapBSjzud
 bnema.dev/go-wayland-bindings v0.4.0/go.mod h1:u9UbRkmIKI2SNJXuujfLPjEHeRc/bD7YPWuoim9GuMg=
 bnema.dev/kvconf v0.2.0 h1:EtDq3aq3fmb89bZYf64kr4dM/gzHzB851diFzhR3Am0=
 bnema.dev/kvconf v0.2.0/go.mod h1:t0zTTL01/CDF++mlS1IErZhy0OF3+HwhGvJvspoiNHY=
-bnema.dev/libnefer/gui v0.20.1 h1:YxQ5a6waw3ABsfQvBOx+HKlT4Es/LKvMQUjSG9dCX2s=
-bnema.dev/libnefer/gui v0.20.1/go.mod h1:sf+OQxcggqc3q1YgI2AJnhmiSxAbsHybVeLHtRGbbM8=
+bnema.dev/libnefer/gui v0.22.0 h1:56yImgy6C9iHa5ZsGxvBrMhR2/KvgVCFc3ueTGCrzQI=
+bnema.dev/libnefer/gui v0.22.0/go.mod h1:p2OqAFt719I6hzmWn4f8JUFAMyKHkE42JVhh6NLJePA=
 bnema.dev/libnefer/wayland v0.11.1 h1:FhUo9hVlgwHDov95I/w+/LjQZcR95dJEEMN02YfzH3s=
 bnema.dev/libnefer/wayland v0.11.1/go.mod h1:Q7oVIdhIRQFYHjP2XnOndSHaTQIQiBaPIOuSPNQiclA=
 bnema.dev/purego v0.13.0-bnema.4 h1:ZWmKISmlcJfN2xpYHbPBqCfesNNtRctIBCT6SfWQtkk=
